@@ -6,11 +6,16 @@
 
 - Add a resource limiter plugin with native CPU and RAM controls.
 - Automatically install and discover bundled plugins and themes.
+- Add a shared chat panel with channel tabs to the multi-stream window.
+- Add an in-player live channel picker that adds streams to the multi-stream
+  grid.
 
 ### Changed
 
 - Replace the mini-player page window with WebView2 Picture-in-Picture for a
   browser-style floating video window and native controls.
+- Show multi-stream players in a grid beside the shared chat panel instead of a
+  full-window player grid.
 
 ### Fixed
 

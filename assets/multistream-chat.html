@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #181825;
+        color: #cdd6f4;
+        font: 13px/1.4 "Segoe UI", sans-serif;
+      }
+      body {
+        display: flex;
+        align-items: stretch;
+        border-bottom: 1px solid #313244;
+      }
+      #tabs {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        width: 100%;
+        padding: 6px 8px;
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      #tabs::-webkit-scrollbar {
+        display: none;
+      }
+      button {
+        display: inline-flex;
+        flex: 0 0 auto;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 11px;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        color: #cdd6f4;
+        background: #313244;
+        font: inherit;
+        font-weight: 600;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #45475a;
+      }
+      button[aria-selected="true"] {
+        color: #fff;
+        background: #9147ff;
+        border-color: #b98cff;
+      }
+      .dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #f38ba8;
+      }
+      button[aria-selected="true"] .dot {
+        background: #a6e3a1;
+      }
+      .empty {
+        padding: 8px;
+        color: #a6adc8;
+        font-style: italic;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="tabs" role="tablist" aria-label="Multi-stream chats"></div>
+    <script>
+      (() => {
+        const tabs = document.getElementById("tabs");
+        const state = { channels: [], active: "" };
+
+        const render = () => {
+          tabs.replaceChildren();
+          if (state.channels.length === 0) {
+            const empty = document.createElement("span");
+            empty.className = "empty";
+            empty.textContent = "No chats";
+            tabs.appendChild(empty);
+            return;
+          }
+
+          for (const channel of state.channels) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.setAttribute("role", "tab");
+            button.setAttribute(
+              "aria-selected",
+              String(channel.toLowerCase() === state.active.toLowerCase()),
+            );
+            button.dataset.channel = channel;
+
+            const dot = document.createElement("span");
+            dot.className = "dot";
+            const label = document.createElement("span");
+            label.textContent = channel;
+            button.append(dot, label);
+
+            button.addEventListener("click", () => {
+              if (window.ipc) {
+                window.ipc.postMessage(
+                  JSON.stringify({
+                    type: "select_multi_stream_chat",
+                    channel,
+                  }),
+                );
+              }
+            });
+            tabs.appendChild(button);
+          }
+        };
+
+        window.__twitchMultiChat = {
+          setChannels(channels, active) {
+            state.channels = Array.isArray(channels) ? channels : [];
+            state.active = typeof active === "string" ? active : "";
+            render();
+          },
+          setActive(active) {
+            state.active = typeof active === "string" ? active : "";
+            render();
+          },
+        };
+
+        if (window.__twitchMultiChatState) {
+          window.__twitchMultiChat.setChannels(
+            window.__twitchMultiChatState.channels,
+            window.__twitchMultiChatState.active,
+          );
+        }
+      })();
+    </script>
+  </body>
+</html>

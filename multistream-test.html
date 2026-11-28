@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Multi-stream UI test</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: #111;
+      }
+    </style>
+  </head>
+  <body>
+    <script>
+      window.__twitchMultiStream = { channels: ["alpha", "beta"], max: 4 };
+      window.__sent = [];
+      window.ipc = {
+        postMessage(message) {
+          window.__sent.push(JSON.parse(message));
+        },
+      };
+      const realFetch = window.fetch;
+      window.fetch = async (url, options) => {
+        if (String(url).includes("gql.twitch.tv")) {
+          const body = JSON.parse(options.body);
+          if (body.query.includes("MultiStreamDirectory")) {
+            return new Response(
+              JSON.stringify({
+                data: {
+                  streams: {
+                    edges: [
+                      {
+                        node: {
+                          id: "1",
+                          viewersCount: 12345,
+                          broadcaster: { login: "gamma", displayName: "Gamma" },
+                          game: { name: "Test Game" },
+                        },
+                      },
+                      {
+                        node: {
+                          id: "2",
+                          viewersCount: 500,
+                          broadcaster: { login: "alpha", displayName: "Alpha" },
+                          game: { name: "Already Added" },
+                        },
+                      },
+                    ],
+                  },
+                },
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (body.query.includes("MultiStreamChannel")) {
+            return new Response(
+              JSON.stringify({
+                data: {
+                  user: {
+                    login: body.variables.login,
+                    displayName: body.variables.login,
+                    stream: {
+                      id: "3",
+                      viewersCount: 42,
+                      game: { name: "Lookup Game" },
+                    },
+                  },
+                },
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+        }
+        return realFetch(url, options);
+      };
+    </script>
+    <script src="assets/multistream-player.js"></script>
+  </body>
+</html>

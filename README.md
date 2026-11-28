@@ -27,14 +27,17 @@ in Client settings, and themes remain selectable there. Custom plugins are
 
 Use **Picture-in-Picture** in Client settings to pop the playing video out into
 WebView2's native floating video window. It stays above other windows and
-provides the browser's built-in Picture-in-Picture controls. Enter 2-4
-comma-separated channel names in the multi-stream field to open them together
-in a resizable grid window; audio is enabled for the first stream only.
+provides the browser's built-in Picture-in-Picture controls.
 
 Use **Pop out current stream** in Client settings on a channel page to open a
-draggable, always-on-top mini player. Enter 2-4 comma-separated channel names
-in the multi-stream field to open them together in a resizable grid window;
-audio is enabled for the first stream only.
+draggable, always-on-top mini player.
+
+Enter 2-4 comma-separated channel names in the multi-stream field to open them
+together in a resizable window. Streams play in a grid on the left while a shared
+chat panel on the right switches between channel chats with tabs. Audio is
+enabled for the first stream only. Hover over a stream to reveal an **Add
+channel** button, then search the live channel directory and add another stream
+to the grid (up to four).
 
 Press **F12** or choose **Inspect page** in Client settings to open Developer
 Tools. The console logs a warning because DevTools can inspect page content and

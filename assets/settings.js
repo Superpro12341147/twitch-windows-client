@@ -165,7 +165,7 @@
     panel.appendChild(streamsInput);
     const streamsHint = document.createElement("p");
     streamsHint.textContent =
-      "Enter 2-4 channel names, separated by commas. Only the first stream has audio.";
+      "Enter 2-4 channel names, separated by commas. The multi-stream window shows the players in a grid with a shared chat panel. Hover a stream to add another live channel.";
     panel.appendChild(streamsHint);
     addAction("Open multi-stream", () => {
       const channels = streamsInput.value
