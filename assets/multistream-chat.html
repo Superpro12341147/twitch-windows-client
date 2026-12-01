@@ -18,15 +18,49 @@
       }
       body {
         display: flex;
-        align-items: stretch;
+        flex-direction: column;
         border-bottom: 1px solid #313244;
+      }
+      #toolbar {
+        display: flex;
+        flex: 0 0 38px;
+        align-items: center;
+        gap: 7px;
+        padding: 4px 8px;
+        border-bottom: 1px solid #313244;
+      }
+      #toolbar label {
+        color: #a6adc8;
+        font-size: 12px;
+      }
+      select,
+      #return {
+        height: 28px;
+        padding: 4px 8px;
+        border: 1px solid #45475a;
+        border-radius: 6px;
+        color: #cdd6f4;
+        background: #313244;
+        font: inherit;
+      }
+      #return {
+        margin-left: auto;
+        background: #45475a;
+        cursor: pointer;
+      }
+      select:focus-visible,
+      #return:focus-visible,
+      button:focus-visible {
+        outline: 2px solid #cba6f7;
+        outline-offset: 1px;
       }
       #tabs {
         display: flex;
+        flex: 1;
         align-items: center;
         gap: 4px;
-        width: 100%;
-        padding: 6px 8px;
+        min-height: 0;
+        padding: 5px 8px;
         overflow-x: auto;
         scrollbar-width: none;
       }
@@ -47,6 +81,12 @@
         font-weight: 600;
         white-space: nowrap;
         cursor: pointer;
+      }
+      #tabs button {
+        cursor: grab;
+      }
+      #tabs button:active {
+        cursor: grabbing;
       }
       button:hover {
         background: #45475a;
@@ -73,14 +113,49 @@
     </style>
   </head>
   <body>
-    <div id="tabs" role="tablist" aria-label="Multi-stream chats"></div>
+    <div id="toolbar">
+      <label for="layout">Layout</label>
+      <select id="layout" aria-label="Stream layout">
+        <option value="grid">Grid</option>
+        <option value="horizontal">Side by side</option>
+        <option value="vertical">Stacked</option>
+      </select>
+      <button id="return" type="button">Back to Twitch</button>
+    </div>
+    <div
+      id="tabs"
+      role="tablist"
+      aria-label="Multi-stream chats; drag tabs to reorder streams"
+    ></div>
     <script>
       (() => {
+        const returnButton = document.getElementById("return");
+        const layoutMenu = document.getElementById("layout");
         const tabs = document.getElementById("tabs");
-        const state = { channels: [], active: "" };
+        const state = { channels: [], active: "", layout: "grid" };
+
+        const post = (message) => {
+          if (window.ipc) window.ipc.postMessage(JSON.stringify(message));
+        };
+
+        returnButton.addEventListener("click", () => {
+          post({ type: "exit_multi_stream" });
+        });
+
+        layoutMenu.addEventListener("change", () => {
+          post({
+            type: "set_multi_stream_layout",
+            layout: layoutMenu.value,
+          });
+        });
 
         const render = () => {
           tabs.replaceChildren();
+          layoutMenu.value = state.layout;
+          for (const option of layoutMenu.options) {
+            option.disabled =
+              state.channels.length > 2 && option.value !== "grid";
+          }
           if (state.channels.length === 0) {
             const empty = document.createElement("span");
             empty.className = "empty";
@@ -98,6 +173,8 @@
               String(channel.toLowerCase() === state.active.toLowerCase()),
             );
             button.dataset.channel = channel;
+            button.draggable = true;
+            button.title = "Drag to reorder this stream; click to switch chat";
 
             const dot = document.createElement("span");
             dot.className = "dot";
@@ -106,23 +183,48 @@
             button.append(dot, label);
 
             button.addEventListener("click", () => {
-              if (window.ipc) {
-                window.ipc.postMessage(
-                  JSON.stringify({
-                    type: "select_multi_stream_chat",
-                    channel,
-                  }),
-                );
+              post({ type: "select_multi_stream_chat", channel });
+            });
+            button.addEventListener("dragstart", (event) => {
+              event.dataTransfer?.setData("text/plain", channel);
+              if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+            });
+            button.addEventListener("dragover", (event) => {
+              event.preventDefault();
+              if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+            });
+            button.addEventListener("drop", (event) => {
+              event.preventDefault();
+              const dragged = event.dataTransfer?.getData("text/plain");
+              if (!dragged || dragged.toLowerCase() === channel.toLowerCase()) {
+                return;
               }
+              const reordered = state.channels.slice();
+              const from = reordered.findIndex(
+                (value) => value.toLowerCase() === dragged.toLowerCase(),
+              );
+              const to = reordered.findIndex(
+                (value) => value.toLowerCase() === channel.toLowerCase(),
+              );
+              if (from < 0 || to < 0) return;
+              reordered.splice(to, 0, reordered.splice(from, 1)[0]);
+              state.channels = reordered;
+              render();
+              post({
+                type: "reorder_multi_stream_channels",
+                channels: reordered,
+              });
             });
             tabs.appendChild(button);
           }
         };
 
         window.__twitchMultiChat = {
-          setChannels(channels, active) {
+          setChannels(channels, active, layout) {
             state.channels = Array.isArray(channels) ? channels : [];
             state.active = typeof active === "string" ? active : "";
+            state.layout =
+              typeof layout === "string" ? layout : "grid";
             render();
           },
           setActive(active) {
@@ -135,6 +237,7 @@
           window.__twitchMultiChat.setChannels(
             window.__twitchMultiChatState.channels,
             window.__twitchMultiChatState.active,
+            window.__twitchMultiChatState.layout,
           );
         }
       })();

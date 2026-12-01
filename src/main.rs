@@ -157,27 +157,74 @@ const MIN_MULTI_STREAM_CHANNELS: usize = 2;
 const MAX_MULTI_STREAM_CHANNELS: usize = 4;
 
 #[cfg(target_os = "windows")]
+const PREVIOUS_AD_BLOCKER_FINGERPRINTS: [u64; 2] = [0x16fc_6617_39f1_92d2, 0xd72e_1962_0978_d9a9];
+
+#[cfg(target_os = "windows")]
 #[derive(Clone)]
 enum AppEvent {
     ReloadSettings,
     OpenMultiStream(Vec<String>),
     AddMultiStreamChannel {
-        window_id: tao::window::WindowId,
         channel: String,
     },
     SelectMultiStreamChat {
-        window_id: tao::window::WindowId,
         channel: String,
     },
+    CloseMultiStreamChannel {
+        channel: String,
+    },
+    SetMultiStreamAudio {
+        channel: String,
+        audible: bool,
+        user_action: bool,
+    },
+    MultiStreamAudioReady {
+        channel: String,
+    },
+    SetMultiStreamLayout(MultiStreamLayoutMode),
+    ReorderMultiStreamChannels(Vec<String>),
+    ExitMultiStream,
     OpenDevTools,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MultiStreamLayoutMode {
+    Grid,
+    Horizontal,
+    Vertical,
 }
 
 #[cfg(target_os = "windows")]
 #[derive(serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum MultiStreamMessage {
-    AddMultiStreamChannel { channel: String },
-    SelectMultiStreamChat { channel: String },
+    AddMultiStreamChannel {
+        channel: String,
+    },
+    SelectMultiStreamChat {
+        channel: String,
+    },
+    CloseMultiStreamChannel {
+        channel: String,
+    },
+    SetMultiStreamAudio {
+        channel: String,
+        audible: bool,
+        #[serde(default)]
+        user_action: bool,
+    },
+    MultiStreamAudioReady {
+        channel: String,
+    },
+    SetMultiStreamLayout {
+        layout: MultiStreamLayoutMode,
+    },
+    ReorderMultiStreamChannels {
+        channels: Vec<String>,
+    },
+    ExitMultiStream,
 }
 
 #[cfg(target_os = "windows")]
@@ -193,21 +240,33 @@ struct ChatView {
 }
 
 #[cfg(target_os = "windows")]
-struct PlayerWindow {
-    window: tao::window::Window,
+struct MultiStreamView {
     streams: Vec<StreamView>,
     chats: Vec<ChatView>,
     chat_tabs: wry::WebView,
     active_chat: String,
+    active_audio: Option<String>,
+    layout: MultiStreamLayoutMode,
 }
 
 #[cfg(target_os = "windows")]
-impl PlayerWindow {
+impl MultiStreamView {
     fn channels(&self) -> Vec<String> {
         self.streams
             .iter()
             .map(|stream| stream.channel.clone())
             .collect()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn send_multi_stream_event(
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    event: AppEvent,
+    action: &str,
+) {
+    if let Err(error) = proxy.send_event(event) {
+        show_error(&format!("{action}: {error}"));
     }
 }
 
@@ -238,7 +297,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         include_str!("../assets/resource-limiter.js"),
     )?;
     for (filename, source) in BUNDLED_PLUGINS {
-        ensure_example(&plugins_dir, filename, source)?;
+        if *filename == "ad-blocker.js" {
+            update_bundled_example(
+                &plugins_dir,
+                filename,
+                source,
+                &PREVIOUS_AD_BLOCKER_FINGERPRINTS,
+            )?;
+        } else {
+            ensure_example(&plugins_dir, filename, source)?;
+        }
     }
     for (filename, source) in BUNDLED_THEMES {
         ensure_example(&themes_dir, filename, source)?;
@@ -277,12 +345,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         &settings_path,
         proxy.clone(),
     )?);
-    let mut player_windows = Vec::<PlayerWindow>::new();
+    let mut multi_stream = None::<MultiStreamView>;
 
-    event_loop.run(move |event, target, control_flow| {
+    event_loop.run(move |event, _target, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::UserEvent(AppEvent::ReloadSettings) => {
+                if multi_stream.take().is_some() {
+                    if let Some(main_webview) = webview.as_ref() {
+                        if let Err(error) = main_webview
+                            .set_visible(true)
+                            .and_then(|()| main_webview.evaluate_script(RESUME_MAIN_PLAYER_SCRIPT))
+                        {
+                            show_error(&format!("Could not restore the Twitch player: {error}"));
+                        }
+                    }
+                }
                 let settings = match load_settings(&settings_path) {
                     Ok(settings) => settings,
                     Err(error) => {
@@ -307,46 +385,71 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            Event::UserEvent(AppEvent::OpenMultiStream(channels)) => {
-                match build_player_window(
-                    target,
+            Event::UserEvent(AppEvent::OpenMultiStream(channels)) if multi_stream.is_none() => {
+                let Some(main_webview) = webview.as_ref() else {
+                    show_error("Could not hide the Twitch page for multi-stream.");
+                    return;
+                };
+                if let Err(error) = main_webview.evaluate_script(PAUSE_MAIN_PLAYER_SCRIPT) {
+                    show_error(&format!("Could not pause the Twitch player: {error}"));
+                    return;
+                }
+                if let Err(error) = main_webview.set_visible(false) {
+                    let restore_result = main_webview
+                        .set_visible(true)
+                        .and_then(|()| main_webview.evaluate_script(RESUME_MAIN_PLAYER_SCRIPT));
+                    if let Err(restore_error) = restore_result {
+                        show_error(&format!(
+                            "Could not switch to multi-stream: {error}. Could not restore Twitch playback: {restore_error}"
+                        ));
+                    } else {
+                        show_error(&format!("Could not switch to multi-stream: {error}"));
+                    }
+                    return;
+                }
+                match build_multi_stream_view(
+                    &window,
                     &mut web_context,
                     &plugins,
                     &settings,
                     proxy.clone(),
                     &channels,
-                    "Twitch Multi-stream",
                 ) {
-                    Ok(player_window) => player_windows.push(player_window),
+                    Ok(view) => multi_stream = Some(view),
                     Err(error) => {
-                        show_error(&format!("Could not open Twitch player window: {error}"));
+                        let restore_result = main_webview
+                            .set_visible(true)
+                            .and_then(|()| main_webview.evaluate_script(RESUME_MAIN_PLAYER_SCRIPT));
+                        if let Err(restore_error) = restore_result {
+                            show_error(&format!(
+                                "Could not restore Twitch after opening multi-stream: {restore_error}"
+                            ));
+                        }
+                        show_error(&format!("Could not open the multi-stream view: {error}"));
                     }
                 }
             }
-            Event::UserEvent(AppEvent::AddMultiStreamChannel { window_id, channel }) => {
-                let Some(player_window) = player_windows
-                    .iter_mut()
-                    .find(|player_window| player_window.window.id() == window_id)
-                else {
+            Event::UserEvent(AppEvent::OpenMultiStream(_)) => {}
+            Event::UserEvent(AppEvent::AddMultiStreamChannel { channel }) => {
+                let Some(view) = multi_stream.as_mut() else {
                     return;
                 };
-                if !can_add_multi_stream_channel(&player_window.channels(), &channel) {
+                if !can_add_multi_stream_channel(&view.channels(), &channel) {
                     return;
                 }
                 match add_multi_stream_channel(
+                    &window,
                     &mut web_context,
                     &plugins,
                     &settings,
                     proxy.clone(),
-                    player_window,
+                    view,
                     &channel,
                 ) {
                     Ok(()) => {
-                        player_window.active_chat = channel;
-                        if let Err(error) = refresh_multi_stream_window(player_window) {
-                            show_error(&format!(
-                                "Could not update the multi-stream window: {error}"
-                            ));
+                        view.active_chat = channel;
+                        if let Err(error) = refresh_multi_stream_view(&window, view) {
+                            show_error(&format!("Could not update the multi-stream view: {error}"));
                         }
                     }
                     Err(error) => {
@@ -354,26 +457,137 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            Event::UserEvent(AppEvent::SelectMultiStreamChat { window_id, channel }) => {
-                let Some(player_window) = player_windows
-                    .iter_mut()
-                    .find(|player_window| player_window.window.id() == window_id)
-                else {
+            Event::UserEvent(AppEvent::SelectMultiStreamChat { channel }) => {
+                let Some(view) = multi_stream.as_mut() else {
                     return;
                 };
-                if !player_window
+                if !view
                     .channels()
                     .iter()
                     .any(|existing| existing.eq_ignore_ascii_case(&channel))
                 {
                     return;
                 }
-                player_window.active_chat = channel;
-                if let Err(error) = apply_chat_visibility(player_window)
-                    .and_then(|()| update_multistream_chat_tabs(player_window))
-                    .and_then(|()| focus_active_chat(player_window))
+                view.active_chat = channel;
+                if let Err(error) = apply_chat_visibility(view)
+                    .and_then(|()| update_multistream_chat_tabs(view))
+                    .and_then(|()| focus_active_chat(view))
                 {
                     show_error(&format!("Could not switch the multi-stream chat: {error}"));
+                }
+            }
+            Event::UserEvent(AppEvent::CloseMultiStreamChannel { channel }) => {
+                let Some(view) = multi_stream.as_mut() else {
+                    return;
+                };
+                if !view
+                    .channels()
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&channel))
+                {
+                    return;
+                }
+                close_multi_stream_channel(view, &channel);
+                if view.streams.is_empty() {
+                    multi_stream.take();
+                    if let Some(main_webview) = webview.as_ref() {
+                        if let Err(error) = main_webview
+                            .set_visible(true)
+                            .and_then(|()| main_webview.evaluate_script(RESUME_MAIN_PLAYER_SCRIPT))
+                        {
+                            show_error(&format!("Could not restore the Twitch player: {error}"));
+                        }
+                    }
+                } else if let Err(error) = refresh_multi_stream_view(&window, view) {
+                    show_error(&format!("Could not update the multi-stream view: {error}"));
+                }
+            }
+            Event::UserEvent(AppEvent::SetMultiStreamAudio {
+                channel,
+                audible,
+                user_action,
+            }) => {
+                let Some(view) = multi_stream.as_mut() else {
+                    return;
+                };
+                if !view
+                    .channels()
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&channel))
+                {
+                    return;
+                }
+                let next_active_audio = next_multi_stream_audio_focus(
+                    view.active_audio.as_deref(),
+                    &channel,
+                    audible,
+                    user_action,
+                );
+                if view.active_audio == next_active_audio {
+                    return;
+                }
+                view.active_audio = next_active_audio;
+                if let Err(error) = sync_multi_stream_audio(view) {
+                    show_error(&format!("Could not update stream audio: {error}"));
+                }
+            }
+            Event::UserEvent(AppEvent::MultiStreamAudioReady { channel }) => {
+                let Some(view) = multi_stream.as_ref() else {
+                    return;
+                };
+                if view
+                    .channels()
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&channel))
+                {
+                    if let Err(error) = sync_multi_stream_audio(view) {
+                        show_error(&format!("Could not update stream audio: {error}"));
+                    }
+                }
+            }
+            Event::UserEvent(AppEvent::SetMultiStreamLayout(layout)) => {
+                let Some(view) = multi_stream.as_mut() else {
+                    return;
+                };
+                if !supports_multi_stream_layout(layout, view.streams.len()) {
+                    return;
+                }
+                view.layout = layout;
+                if let Err(error) = refresh_multi_stream_view(&window, view) {
+                    show_error(&format!("Could not change the multi-stream layout: {error}"));
+                }
+            }
+            Event::UserEvent(AppEvent::ReorderMultiStreamChannels(channels)) => {
+                let Some(view) = multi_stream.as_mut() else {
+                    return;
+                };
+                if !is_valid_multi_stream_reordering(&view.channels(), &channels) {
+                    return;
+                }
+                view.streams.sort_by_key(|stream| {
+                    channels
+                        .iter()
+                        .position(|channel| channel.eq_ignore_ascii_case(&stream.channel))
+                });
+                view.chats.sort_by_key(|chat| {
+                    channels
+                        .iter()
+                        .position(|channel| channel.eq_ignore_ascii_case(&chat.channel))
+                });
+                if let Err(error) = refresh_multi_stream_view(&window, view) {
+                    show_error(&format!("Could not rearrange multi-stream players: {error}"));
+                }
+            }
+            Event::UserEvent(AppEvent::ExitMultiStream) => {
+                if multi_stream.take().is_some() {
+                    if let Some(main_webview) = webview.as_ref() {
+                        if let Err(error) = main_webview
+                            .set_visible(true)
+                            .and_then(|()| main_webview.evaluate_script(RESUME_MAIN_PLAYER_SCRIPT))
+                        {
+                            show_error(&format!("Could not restore the Twitch player: {error}"));
+                        }
+                    }
                 }
             }
             Event::UserEvent(AppEvent::OpenDevTools) => {
@@ -387,15 +601,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ..
             } if event.state == ElementState::Pressed && event.physical_key == KeyCode::F12 => {
                 if window_id == window.id() {
-                    if let Some(webview) = webview.as_ref() {
+                    if let Some(view) = multi_stream.as_ref() {
+                        if let Some(stream) = view.streams.first() {
+                            stream.webview.open_devtools();
+                        }
+                    } else if let Some(webview) = webview.as_ref() {
                         webview.open_devtools();
-                    }
-                } else if let Some(player_window) = player_windows
-                    .iter()
-                    .find(|player_window| player_window.window.id() == window_id)
-                {
-                    if let Some(stream) = player_window.streams.first() {
-                        stream.webview.open_devtools();
                     }
                 }
             }
@@ -404,12 +615,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 event: WindowEvent::Resized(size),
                 ..
             } => {
-                if let Some(player_window) = player_windows
-                    .iter()
-                    .find(|player_window| player_window.window.id() == window_id)
-                {
-                    if let Err(error) = layout_player_webviews(player_window, size) {
-                        show_error(&format!("Could not resize Twitch players: {error}"));
+                if window_id == window.id() {
+                    if let Some(view) = multi_stream.as_ref() {
+                        if let Err(error) = layout_player_webviews(&window, view, size) {
+                            show_error(&format!("Could not resize Twitch players: {error}"));
+                        }
                     }
                 }
             }
@@ -420,8 +630,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             } => {
                 if window_id == window.id() {
                     *control_flow = ControlFlow::Exit;
-                } else {
-                    player_windows.retain(|player_window| player_window.window.id() != window_id);
                 }
             }
             _ => {}
@@ -580,24 +788,28 @@ fn build_webview(
 }
 
 #[cfg(target_os = "windows")]
-const MUTE_PLAYER_SCRIPT: &str = "(() => {\n\
-    const mute = (video) => {\n\
-        const enforceMute = () => {\n\
-            if (!video.muted || video.volume !== 0) {\n\
-                video.muted = true;\n\
-                video.volume = 0;\n\
+const PAUSE_MAIN_PLAYER_SCRIPT: &str = "(() => {\n\
+    window.__twitchMultiStreamPlayback = [...document.querySelectorAll('video')].map(video => ({\n\
+        video, muted: video.muted, volume: video.volume, wasPlaying: !video.paused && !video.ended\n\
+    }));\n\
+    window.__twitchMultiStreamPlayback.forEach(({ video }) => video.pause());\n\
+})();";
+
+#[cfg(target_os = "windows")]
+const RESUME_MAIN_PLAYER_SCRIPT: &str = "(() => {\n\
+    const playback = window.__twitchMultiStreamPlayback || [];\n\
+    delete window.__twitchMultiStreamPlayback;\n\
+    for (const { video, muted, volume, wasPlaying } of playback) {\n\
+        if (!video.isConnected) continue;\n\
+        video.muted = muted;\n\
+        video.volume = volume;\n\
+        if (wasPlaying) {\n\
+            const result = video.play();\n\
+            if (result && typeof result.catch === 'function') {\n\
+                result.catch(error => console.warn('Could not resume Twitch playback:', error));\n\
             }\n\
-        };\n\
-        video.addEventListener('volumechange', enforceMute);\n\
-        enforceMute();\n\
-    };\n\
-    const scan = (node) => {\n\
-        if (node instanceof HTMLVideoElement) mute(node);\n\
-        else if (node.querySelectorAll) node.querySelectorAll('video').forEach(mute);\n\
-    };\n\
-    new MutationObserver((records) => records.forEach((record) => record.addedNodes.forEach(scan)))\n\
-        .observe(document, { childList: true, subtree: true });\n\
-    document.querySelectorAll('video').forEach(mute);\n\
+        }\n\
+    }\n\
 })();";
 
 #[cfg(target_os = "windows")]
@@ -624,43 +836,27 @@ struct StreamWebViewContext<'a> {
     plugins: &'a [Plugin],
     settings: &'a Settings,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
-    window_id: tao::window::WindowId,
 }
 
 #[cfg(target_os = "windows")]
-fn build_player_window(
-    target: &tao::event_loop::EventLoopWindowTarget<AppEvent>,
+fn build_multi_stream_view(
+    window: &tao::window::Window,
     web_context: &mut wry::WebContext,
     plugins: &[Plugin],
     settings: &Settings,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     channels: &[String],
-    title: &str,
-) -> Result<PlayerWindow, Box<dyn std::error::Error>> {
-    use tao::{dpi::LogicalSize, window::WindowBuilder};
-
-    let icon = tao::window::Icon::from_rgba(
-        include_bytes!("../assets/twitch-client.rgba").to_vec(),
-        64,
-        64,
-    )?;
-    let window = WindowBuilder::new()
-        .with_title(title)
-        .with_window_icon(Some(icon))
-        .with_inner_size(LogicalSize::new(1280.0, 800.0))
-        .with_min_inner_size(LogicalSize::new(800.0, 500.0))
-        .build(target)?;
+) -> Result<MultiStreamView, Box<dyn std::error::Error>> {
     let size = window.inner_size();
     let layout = multi_stream_layout(size.width, size.height, window.scale_factor());
-    let window_id = window.id();
     let stream_context = StreamWebViewContext {
-        window: &window,
+        window,
         plugins,
         settings,
         proxy: proxy.clone(),
-        window_id,
     };
 
+    let active_audio = channels.first().cloned();
     let mut streams = Vec::with_capacity(channels.len());
     for (index, channel) in channels.iter().enumerate() {
         let webview = create_stream_webview(
@@ -668,7 +864,14 @@ fn build_player_window(
             web_context,
             channels,
             channel,
-            stream_bounds(index, channels.len(), layout.grid, layout.gap),
+            stream_bounds(
+                index,
+                channels.len(),
+                layout.grid,
+                layout.gap,
+                MultiStreamLayoutMode::Grid,
+            ),
+            active_audio.as_deref(),
             index > 0,
         )?;
         streams.push(StreamView {
@@ -679,7 +882,7 @@ fn build_player_window(
 
     let mut chats = Vec::with_capacity(channels.len());
     for channel in channels {
-        let webview = create_chat_webview(&window, web_context, channel, rect(layout.chat))?;
+        let webview = create_chat_webview(window, web_context, channel, rect(layout.chat))?;
         webview.set_visible(false)?;
         chats.push(ChatView {
             channel: channel.clone(),
@@ -689,24 +892,26 @@ fn build_player_window(
 
     let active_chat = channels.first().cloned().unwrap_or_default();
     let chat_tabs = create_chat_tabs_webview(
-        &window,
+        window,
         web_context,
         channels,
         &active_chat,
+        MultiStreamLayoutMode::Grid,
         rect(layout.chat_tabs),
         proxy,
-        window_id,
     )?;
 
-    let player_window = PlayerWindow {
-        window,
+    let view = MultiStreamView {
         streams,
         chats,
         chat_tabs,
         active_chat,
+        active_audio,
+        layout: MultiStreamLayoutMode::Grid,
     };
-    apply_chat_visibility(&player_window)?;
-    Ok(player_window)
+    apply_chat_visibility(&view)?;
+    focus_active_chat(&view)?;
+    Ok(view)
 }
 
 #[cfg(target_os = "windows")]
@@ -716,12 +921,15 @@ fn create_stream_webview(
     channels: &[String],
     channel: &str,
     bounds: wry::Rect,
+    active_audio: Option<&str>,
     muted: bool,
 ) -> Result<wry::WebView, Box<dyn std::error::Error>> {
     use wry::WebViewBuilder;
 
     let config = serde_json::json!({
+        "channel": channel,
         "channels": channels,
+        "activeAudio": active_audio,
         "max": MAX_MULTI_STREAM_CHANNELS,
     });
     let settings_script = format!(
@@ -736,13 +944,18 @@ fn create_stream_webview(
         ui = include_str!("../assets/multistream-player.js"),
     );
 
+    let audio_config = serde_json::json!({
+        "channel": channel,
+        "muted": muted,
+    });
     let mut builder = WebViewBuilder::new_with_web_context(web_context)
         .with_devtools(true)
         .with_bounds(bounds)
-        .with_initialization_script(settings_script);
-    if muted {
-        builder = builder.with_initialization_script(MUTE_PLAYER_SCRIPT);
-    }
+        .with_initialization_script(settings_script)
+        .with_initialization_script(format!(
+            "window.__twitchMultiStreamAudio = {audio_config};\n{}",
+            include_str!("../assets/multistream-audio.js"),
+        ));
 
     for plugin in context
         .plugins
@@ -760,7 +973,6 @@ fn create_stream_webview(
     }
 
     let proxy = context.proxy.clone();
-    let window_id = context.window_id;
     let builder = builder.with_ipc_handler(move |request| {
         let Some(host) = request.uri().host() else {
             return;
@@ -778,20 +990,97 @@ fn create_stream_webview(
                 if !is_valid_channel_name(&channel) {
                     return;
                 }
-                let _ = proxy.send_event(AppEvent::AddMultiStreamChannel { window_id, channel });
+                send_multi_stream_event(
+                    &proxy,
+                    AppEvent::AddMultiStreamChannel { channel },
+                    "Could not add the stream",
+                );
             }
             MultiStreamMessage::SelectMultiStreamChat { channel } => {
                 if !is_valid_channel_name(&channel) {
                     return;
                 }
-                let _ = proxy.send_event(AppEvent::SelectMultiStreamChat { window_id, channel });
+                send_multi_stream_event(
+                    &proxy,
+                    AppEvent::SelectMultiStreamChat { channel },
+                    "Could not switch chats",
+                );
+            }
+            MultiStreamMessage::CloseMultiStreamChannel { channel } => {
+                if !is_valid_channel_name(&channel) {
+                    return;
+                }
+                send_multi_stream_event(
+                    &proxy,
+                    AppEvent::CloseMultiStreamChannel { channel },
+                    "Could not close the stream",
+                );
+            }
+            MultiStreamMessage::SetMultiStreamAudio {
+                channel,
+                audible,
+                user_action,
+            } => {
+                if !is_valid_channel_name(&channel) {
+                    return;
+                }
+                send_multi_stream_event(
+                    &proxy,
+                    AppEvent::SetMultiStreamAudio {
+                        channel,
+                        audible,
+                        user_action,
+                    },
+                    "Could not update stream audio",
+                );
+            }
+            MultiStreamMessage::MultiStreamAudioReady { channel } => {
+                if !is_valid_channel_name(&channel) {
+                    return;
+                }
+                send_multi_stream_event(
+                    &proxy,
+                    AppEvent::MultiStreamAudioReady { channel },
+                    "Could not synchronize stream audio",
+                );
+            }
+            MultiStreamMessage::SetMultiStreamLayout { layout } => {
+                send_multi_stream_event(
+                    &proxy,
+                    AppEvent::SetMultiStreamLayout(layout),
+                    "Could not change the stream layout",
+                );
+            }
+            MultiStreamMessage::ReorderMultiStreamChannels { channels } => {
+                if !are_valid_reordered_channel_names(&channels) {
+                    return;
+                }
+                send_multi_stream_event(
+                    &proxy,
+                    AppEvent::ReorderMultiStreamChannels(channels),
+                    "Could not rearrange streams",
+                );
+            }
+            MultiStreamMessage::ExitMultiStream => {
+                send_multi_stream_event(
+                    &proxy,
+                    AppEvent::ExitMultiStream,
+                    "Could not return to Twitch",
+                );
             }
         }
     });
 
     let webview = builder.build_as_child(context.window)?;
-    webview.load_url(&format!("https://www.twitch.tv/popout/{channel}/player"))?;
+    webview.load_url(&multi_stream_player_url(channel, muted))?;
     Ok(webview)
+}
+
+#[cfg(target_os = "windows")]
+fn multi_stream_player_url(channel: &str, muted: bool) -> String {
+    format!(
+        "https://player.twitch.tv/?channel={channel}&parent=www.twitch.tv&autoplay=true&muted={muted}"
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -818,15 +1107,16 @@ fn create_chat_tabs_webview(
     web_context: &mut wry::WebContext,
     channels: &[String],
     active: &str,
+    layout: MultiStreamLayoutMode,
     bounds: wry::Rect,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
-    window_id: tao::window::WindowId,
 ) -> Result<wry::WebView, Box<dyn std::error::Error>> {
     use wry::WebViewBuilder;
 
     let state = serde_json::json!({
         "channels": channels,
         "active": active,
+        "layout": layout,
     });
     let builder = WebViewBuilder::new_with_web_context(web_context)
         .with_bounds(bounds)
@@ -837,11 +1127,40 @@ fn create_chat_tabs_webview(
             let Ok(message) = serde_json::from_str::<MultiStreamMessage>(request.body()) else {
                 return;
             };
-            if let MultiStreamMessage::SelectMultiStreamChat { channel } = message {
-                if is_valid_channel_name(&channel) {
-                    let _ =
-                        proxy.send_event(AppEvent::SelectMultiStreamChat { window_id, channel });
+            match message {
+                MultiStreamMessage::SelectMultiStreamChat { channel }
+                    if is_valid_channel_name(&channel) =>
+                {
+                    send_multi_stream_event(
+                        &proxy,
+                        AppEvent::SelectMultiStreamChat { channel },
+                        "Could not switch chats",
+                    );
                 }
+                MultiStreamMessage::ExitMultiStream => {
+                    send_multi_stream_event(
+                        &proxy,
+                        AppEvent::ExitMultiStream,
+                        "Could not return to Twitch",
+                    );
+                }
+                MultiStreamMessage::SetMultiStreamLayout { layout } => {
+                    send_multi_stream_event(
+                        &proxy,
+                        AppEvent::SetMultiStreamLayout(layout),
+                        "Could not change the stream layout",
+                    );
+                }
+                MultiStreamMessage::ReorderMultiStreamChannels { channels }
+                    if are_valid_reordered_channel_names(&channels) =>
+                {
+                    send_multi_stream_event(
+                        &proxy,
+                        AppEvent::ReorderMultiStreamChannels(channels),
+                        "Could not rearrange streams",
+                    );
+                }
+                _ => {}
             }
         });
     Ok(builder.build_as_child(window)?)
@@ -849,49 +1168,48 @@ fn create_chat_tabs_webview(
 
 #[cfg(target_os = "windows")]
 fn add_multi_stream_channel(
+    window: &tao::window::Window,
     web_context: &mut wry::WebContext,
     plugins: &[Plugin],
     settings: &Settings,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
-    player_window: &mut PlayerWindow,
+    view: &mut MultiStreamView,
     channel: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let size = player_window.window.inner_size();
-    let layout = multi_stream_layout(size.width, size.height, player_window.window.scale_factor());
-    let mut channels = player_window.channels();
+    let size = window.inner_size();
+    let layout = multi_stream_layout(size.width, size.height, window.scale_factor());
+    let mut channels = view.channels();
     channels.push(channel.to_owned());
-    let index = player_window.streams.len();
+    let index = view.streams.len();
+    if !supports_multi_stream_layout(view.layout, channels.len()) {
+        view.layout = MultiStreamLayoutMode::Grid;
+    }
 
     let stream = {
         let context = StreamWebViewContext {
-            window: &player_window.window,
+            window,
             plugins,
             settings,
             proxy,
-            window_id: player_window.window.id(),
         };
         create_stream_webview(
             &context,
             web_context,
             &channels,
             channel,
-            stream_bounds(index, channels.len(), layout.grid, layout.gap),
+            stream_bounds(index, channels.len(), layout.grid, layout.gap, view.layout),
+            view.active_audio.as_deref(),
             true,
         )?
     };
-    let chat = create_chat_webview(
-        &player_window.window,
-        web_context,
-        channel,
-        rect(layout.chat),
-    )?;
+    let chat = create_chat_webview(window, web_context, channel, rect(layout.chat))?;
     chat.set_visible(false)?;
 
-    player_window.streams.push(StreamView {
+    view.streams.push(StreamView {
         channel: channel.to_owned(),
         webview: stream,
     });
-    player_window.chats.push(ChatView {
+    view.chats.push(ChatView {
         channel: channel.to_owned(),
         webview: chat,
     });
@@ -910,7 +1228,7 @@ fn multi_stream_layout(width: u32, height: u32, scale_factor: f64) -> MultiStrea
         .max(1)
         .min(width);
     let panel_x = width.saturating_sub(panel_width);
-    let tab_height = ((48.0 * scale).round() as u32).min(height);
+    let tab_height = ((88.0 * scale).round() as u32).min(height);
     let gap = (2.0 * scale).round().max(1.0) as u32;
 
     MultiStreamLayout {
@@ -937,20 +1255,53 @@ fn multi_stream_layout(width: u32, height: u32, scale_factor: f64) -> MultiStrea
 }
 
 #[cfg(target_os = "windows")]
-fn stream_bounds(index: usize, count: usize, grid: Area, gap: u32) -> wry::Rect {
+fn stream_bounds(
+    index: usize,
+    count: usize,
+    grid: Area,
+    gap: u32,
+    layout: MultiStreamLayoutMode,
+) -> wry::Rect {
     use wry::{
         dpi::{PhysicalPosition, PhysicalSize},
         Rect,
     };
 
+    let area = stream_area(index, count, grid, gap, layout);
+    Rect {
+        position: PhysicalPosition::new(area.x as i32, area.y as i32).into(),
+        size: PhysicalSize::new(area.width, area.height).into(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn stream_area(
+    index: usize,
+    count: usize,
+    grid: Area,
+    gap: u32,
+    layout: MultiStreamLayoutMode,
+) -> Area {
     if count == 0 {
-        return Rect {
-            position: PhysicalPosition::new(0, 0).into(),
-            size: PhysicalSize::new(0, 0).into(),
+        return Area {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
         };
     }
 
-    let columns = if count == 1 { 1 } else { 2 };
+    let columns = match layout {
+        MultiStreamLayoutMode::Grid => {
+            if count == 1 {
+                1
+            } else {
+                2
+            }
+        }
+        MultiStreamLayoutMode::Horizontal => count,
+        MultiStreamLayoutMode::Vertical => 1,
+    };
     let rows = count.div_ceil(columns);
     let cell_width = grid
         .width
@@ -963,7 +1314,8 @@ fn stream_bounds(index: usize, count: usize, grid: Area, gap: u32) -> wry::Rect 
     let column = index % columns;
     let row = index / columns;
 
-    let (x, y, width, height) = if count == 3 && index == 2 {
+    let (x, y, width, height) = if layout == MultiStreamLayoutMode::Grid && count == 3 && index == 2
+    {
         (
             grid.x,
             grid.y + (row as u32).saturating_mul(cell_height + gap),
@@ -979,9 +1331,11 @@ fn stream_bounds(index: usize, count: usize, grid: Area, gap: u32) -> wry::Rect 
         )
     };
 
-    Rect {
-        position: PhysicalPosition::new(x as i32, y as i32).into(),
-        size: PhysicalSize::new(width, height).into(),
+    Area {
+        x,
+        y,
+        width,
+        height,
     }
 }
 
@@ -1000,75 +1354,195 @@ fn rect(area: Area) -> wry::Rect {
 
 #[cfg(target_os = "windows")]
 fn layout_player_webviews(
-    player_window: &PlayerWindow,
+    window: &tao::window::Window,
+    view: &MultiStreamView,
     size: tao::dpi::PhysicalSize<u32>,
 ) -> wry::Result<()> {
-    let layout = multi_stream_layout(size.width, size.height, player_window.window.scale_factor());
-    let count = player_window.streams.len();
-    for (index, stream) in player_window.streams.iter().enumerate() {
-        stream
-            .webview
-            .set_bounds(stream_bounds(index, count, layout.grid, layout.gap))?;
+    let layout = multi_stream_layout(size.width, size.height, window.scale_factor());
+    let count = view.streams.len();
+    for (index, stream) in view.streams.iter().enumerate() {
+        stream.webview.set_bounds(stream_bounds(
+            index,
+            count,
+            layout.grid,
+            layout.gap,
+            view.layout,
+        ))?;
     }
-    player_window.chat_tabs.set_bounds(rect(layout.chat_tabs))?;
-    for chat in &player_window.chats {
+    view.chat_tabs.set_bounds(rect(layout.chat_tabs))?;
+    for chat in &view.chats {
         chat.webview.set_bounds(rect(layout.chat))?;
     }
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
-fn update_multistream_player_config(player_window: &PlayerWindow) -> wry::Result<()> {
-    let channels = serde_json::to_string(&player_window.channels()).unwrap_or_else(|_| "[]".into());
+fn update_multistream_player_config(view: &MultiStreamView) -> wry::Result<()> {
+    let channels = serde_json::to_string(&view.channels()).unwrap_or_else(|_| "[]".into());
+    let active_audio = serde_json::to_string(&view.active_audio).unwrap_or_else(|_| "null".into());
     let script = format!(
-        "window.__twitchMultiStream && typeof window.__twitchMultiStream.setChannels === 'function' && window.__twitchMultiStream.setChannels({channels});"
+        "if (window.__twitchMultiStream) {{\
+            if (typeof window.__twitchMultiStream.setChannels === 'function') window.__twitchMultiStream.setChannels({channels});\
+            if (typeof window.__twitchMultiStream.setAudioChannel === 'function') window.__twitchMultiStream.setAudioChannel({active_audio});\
+        }}"
     );
-    for stream in &player_window.streams {
+    for stream in &view.streams {
         stream.webview.evaluate_script(&script)?;
     }
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
-fn update_multistream_chat_tabs(player_window: &PlayerWindow) -> wry::Result<()> {
-    let channels = serde_json::to_string(&player_window.channels()).unwrap_or_else(|_| "[]".into());
-    let active =
-        serde_json::to_string(&player_window.active_chat).unwrap_or_else(|_| "\"\"".into());
-    player_window.chat_tabs.evaluate_script(&format!(
-        "window.__twitchMultiChat && typeof window.__twitchMultiChat.setChannels === 'function' && window.__twitchMultiChat.setChannels({channels}, {active});"
+fn update_multistream_chat_tabs(view: &MultiStreamView) -> wry::Result<()> {
+    let channels = serde_json::to_string(&view.channels()).unwrap_or_else(|_| "[]".into());
+    let active = serde_json::to_string(&view.active_chat).unwrap_or_else(|_| "\"\"".into());
+    let layout = serde_json::to_string(&view.layout).unwrap_or_else(|_| "\"grid\"".into());
+    view.chat_tabs.evaluate_script(&format!(
+        "window.__twitchMultiChat && typeof window.__twitchMultiChat.setChannels === 'function' && window.__twitchMultiChat.setChannels({channels}, {active}, {layout});"
     ))
 }
 
 #[cfg(target_os = "windows")]
-fn apply_chat_visibility(player_window: &PlayerWindow) -> wry::Result<()> {
-    for chat in &player_window.chats {
-        chat.webview.set_visible(
-            chat.channel
-                .eq_ignore_ascii_case(&player_window.active_chat),
-        )?;
+fn apply_chat_visibility(view: &MultiStreamView) -> wry::Result<()> {
+    for chat in &view.chats {
+        chat.webview
+            .set_visible(chat.channel.eq_ignore_ascii_case(&view.active_chat))?;
     }
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
-fn focus_active_chat(player_window: &PlayerWindow) -> wry::Result<()> {
-    if let Some(chat) = player_window.chats.iter().find(|chat| {
-        chat.channel
-            .eq_ignore_ascii_case(&player_window.active_chat)
-    }) {
+fn focus_active_chat(view: &MultiStreamView) -> wry::Result<()> {
+    if let Some(chat) = view
+        .chats
+        .iter()
+        .find(|chat| chat.channel.eq_ignore_ascii_case(&view.active_chat))
+    {
         chat.webview.focus()?;
     }
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
-fn refresh_multi_stream_window(player_window: &PlayerWindow) -> wry::Result<()> {
-    layout_player_webviews(player_window, player_window.window.inner_size())?;
-    update_multistream_player_config(player_window)?;
-    update_multistream_chat_tabs(player_window)?;
-    apply_chat_visibility(player_window)?;
-    focus_active_chat(player_window)?;
+fn refresh_multi_stream_view(
+    window: &tao::window::Window,
+    view: &MultiStreamView,
+) -> wry::Result<()> {
+    layout_player_webviews(window, view, window.inner_size())?;
+    sync_multi_stream_audio(view)?;
+    update_multistream_chat_tabs(view)?;
+    apply_chat_visibility(view)?;
+    focus_active_chat(view)?;
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn sync_multi_stream_audio(view: &MultiStreamView) -> wry::Result<()> {
+    apply_multi_stream_audio(view)?;
+    update_multistream_player_config(view)
+}
+
+#[cfg(target_os = "windows")]
+fn apply_multi_stream_audio(view: &MultiStreamView) -> wry::Result<()> {
+    for stream in &view.streams {
+        let audible = view
+            .active_audio
+            .as_ref()
+            .is_some_and(|active| active.eq_ignore_ascii_case(&stream.channel));
+        stream.webview.evaluate_script(&format!(
+            "window.__twitchMultiStreamSetMuted?.({});",
+            !audible
+        ))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn next_multi_stream_audio_focus(
+    current: Option<&str>,
+    channel: &str,
+    audible: bool,
+    user_action: bool,
+) -> Option<String> {
+    if audible {
+        Some(channel.to_owned())
+    } else if user_action && current.is_some_and(|active| active.eq_ignore_ascii_case(channel)) {
+        None
+    } else {
+        current.map(str::to_owned)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn close_multi_stream_channel(view: &mut MultiStreamView, channel: &str) {
+    view.streams
+        .retain(|stream| !stream.channel.eq_ignore_ascii_case(channel));
+    view.chats
+        .retain(|chat| !chat.channel.eq_ignore_ascii_case(channel));
+
+    let remaining_channels = view.channels();
+    view.active_chat =
+        select_remaining_channel(Some(&view.active_chat), &remaining_channels).unwrap_or_default();
+    if view.active_audio.is_some() {
+        view.active_audio =
+            select_remaining_channel(view.active_audio.as_deref(), &remaining_channels);
+    }
+    if !supports_multi_stream_layout(view.layout, view.streams.len()) {
+        view.layout = MultiStreamLayoutMode::Grid;
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn select_remaining_channel(current: Option<&str>, remaining: &[String]) -> Option<String> {
+    current
+        .and_then(|current| {
+            remaining
+                .iter()
+                .find(|channel| channel.eq_ignore_ascii_case(current))
+                .cloned()
+        })
+        .or_else(|| remaining.first().cloned())
+}
+
+#[cfg(target_os = "windows")]
+fn supports_multi_stream_layout(layout: MultiStreamLayoutMode, channel_count: usize) -> bool {
+    match layout {
+        MultiStreamLayoutMode::Grid => (1..=MAX_MULTI_STREAM_CHANNELS).contains(&channel_count),
+        MultiStreamLayoutMode::Horizontal | MultiStreamLayoutMode::Vertical => {
+            (1..=2).contains(&channel_count)
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn are_valid_reordered_channel_names(channels: &[String]) -> bool {
+    !channels.is_empty()
+        && channels.len() <= MAX_MULTI_STREAM_CHANNELS
+        && channels
+            .iter()
+            .all(|channel| is_valid_channel_name(channel))
+        && channels
+            .iter()
+            .map(|channel| channel.to_ascii_lowercase())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            == channels.len()
+}
+
+#[cfg(target_os = "windows")]
+fn is_valid_multi_stream_reordering(current: &[String], requested: &[String]) -> bool {
+    if current.len() != requested.len() || !are_valid_reordered_channel_names(requested) {
+        return false;
+    }
+    let current_channels = current
+        .iter()
+        .map(|channel| channel.to_ascii_lowercase())
+        .collect::<std::collections::BTreeSet<_>>();
+    let requested_channels = requested
+        .iter()
+        .map(|channel| channel.to_ascii_lowercase())
+        .collect::<std::collections::BTreeSet<_>>();
+    current_channels.len() == current.len() && requested_channels == current_channels
 }
 
 #[cfg(target_os = "windows")]
@@ -1280,6 +1754,45 @@ fn ensure_example(
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+#[cfg(target_os = "windows")]
+fn update_bundled_example(
+    directory: &std::path::Path,
+    filename: &str,
+    source: &str,
+    previous_fingerprints: &[u64],
+) -> std::io::Result<()> {
+    use std::{fs, io};
+
+    fs::create_dir_all(directory)?;
+    let path = directory.join(filename);
+    match fs::read(&path) {
+        Ok(contents) if previous_fingerprints.contains(&normalized_fingerprint(&contents)) => {
+            fs::write(path, source)
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            ensure_example(directory, filename, source)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn normalized_fingerprint(contents: &[u8]) -> u64 {
+    let mut fingerprint = 0xcbf2_9ce4_8422_2325;
+    let mut index = 0;
+    while index < contents.len() {
+        let byte = contents[index];
+        if byte == b'\r' && contents.get(index + 1) == Some(&b'\n') {
+            index += 1;
+            continue;
+        }
+        fingerprint = (fingerprint ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        index += 1;
+    }
+    fingerprint
 }
 
 #[cfg(target_os = "windows")]
@@ -1498,6 +2011,34 @@ mod tests {
     }
 
     #[test]
+    fn bundled_plugin_updates_preserve_user_customizations() {
+        let directory = std::env::temp_dir().join(format!(
+            "twitch-client-bundled-plugin-update-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let previous = b"bundled plugin\r\nversion one";
+        let expected = super::normalized_fingerprint(b"bundled plugin\nversion one");
+        std::fs::write(directory.join("ad-blocker.js"), previous).unwrap();
+
+        super::update_bundled_example(&directory, "ad-blocker.js", "updated plugin", &[expected])
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(directory.join("ad-blocker.js")).unwrap(),
+            "updated plugin"
+        );
+
+        std::fs::write(directory.join("ad-blocker.js"), "user customization").unwrap();
+        super::update_bundled_example(&directory, "ad-blocker.js", "new default", &[expected])
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(directory.join("ad-blocker.js")).unwrap(),
+            "user customization"
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn multi_stream_requires_unique_valid_channel_names() {
         assert!(super::are_valid_multi_stream_channels(&[
             "first".to_owned(),
@@ -1540,6 +2081,111 @@ mod tests {
             "four".to_owned(),
         ];
         assert!(!super::can_add_multi_stream_channel(&full, "five"));
+    }
+
+    #[test]
+    fn multi_stream_layouts_limit_linear_modes_to_two_streams() {
+        use super::MultiStreamLayoutMode::{Grid, Horizontal, Vertical};
+
+        assert!(super::supports_multi_stream_layout(Grid, 4));
+        assert!(super::supports_multi_stream_layout(Horizontal, 2));
+        assert!(super::supports_multi_stream_layout(Vertical, 2));
+        assert!(!super::supports_multi_stream_layout(Horizontal, 3));
+        assert!(!super::supports_multi_stream_layout(Vertical, 3));
+        assert!(!super::supports_multi_stream_layout(Grid, 0));
+    }
+
+    #[test]
+    fn multi_stream_layout_modes_place_players_in_distinct_slots() {
+        use super::{
+            Area,
+            MultiStreamLayoutMode::{Grid, Horizontal, Vertical},
+        };
+
+        let bounds = Area {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 800,
+        };
+        let left = super::stream_area(0, 2, bounds, 10, Horizontal);
+        let right = super::stream_area(1, 2, bounds, 10, Horizontal);
+        assert_eq!((left.x, left.y), (0, 0));
+        assert_eq!((right.x, right.y), (505, 0));
+        assert_eq!(left.width, right.width);
+
+        let top = super::stream_area(0, 2, bounds, 10, Vertical);
+        let bottom = super::stream_area(1, 2, bounds, 10, Vertical);
+        assert_eq!((top.x, top.y), (0, 0));
+        assert_eq!((bottom.x, bottom.y), (0, 405));
+        assert_eq!(top.height, bottom.height);
+
+        let grid_bottom = super::stream_area(2, 3, bounds, 10, Grid);
+        assert_eq!(grid_bottom.width, bounds.width);
+        assert_eq!(grid_bottom.y, 405);
+    }
+
+    #[test]
+    fn stream_reordering_requires_an_exact_unique_channel_permutation() {
+        let current = vec!["first".to_owned(), "second".to_owned()];
+        assert!(super::is_valid_multi_stream_reordering(
+            &current,
+            &["SECOND".to_owned(), "first".to_owned()],
+        ));
+        assert!(!super::is_valid_multi_stream_reordering(
+            &current,
+            &["first".to_owned(), "first".to_owned()],
+        ));
+        assert!(!super::is_valid_multi_stream_reordering(
+            &current,
+            &["first".to_owned()],
+        ));
+        assert!(!super::is_valid_multi_stream_reordering(
+            &current,
+            &["first".to_owned(), "unknown".to_owned()],
+        ));
+    }
+
+    #[test]
+    fn closing_a_stream_preserves_or_replaces_the_active_selection() {
+        let remaining = vec!["first".to_owned(), "third".to_owned()];
+        assert_eq!(
+            super::select_remaining_channel(Some("THIRD"), &remaining),
+            Some("third".to_owned())
+        );
+        assert_eq!(
+            super::select_remaining_channel(Some("second"), &remaining),
+            Some("first".to_owned())
+        );
+        assert_eq!(super::select_remaining_channel(Some("second"), &[]), None);
+    }
+
+    #[test]
+    fn passive_video_mutes_do_not_clear_audio_focus() {
+        assert_eq!(
+            super::next_multi_stream_audio_focus(Some("first"), "first", false, false),
+            Some("first".to_owned())
+        );
+        assert_eq!(
+            super::next_multi_stream_audio_focus(Some("first"), "second", true, false),
+            Some("second".to_owned())
+        );
+        assert_eq!(
+            super::next_multi_stream_audio_focus(Some("first"), "first", false, true),
+            None
+        );
+    }
+
+    #[test]
+    fn multi_stream_players_use_the_twitch_embed_url_and_mute_setting() {
+        assert_eq!(
+            super::multi_stream_player_url("first_channel", false),
+            "https://player.twitch.tv/?channel=first_channel&parent=www.twitch.tv&autoplay=true&muted=false"
+        );
+        assert_eq!(
+            super::multi_stream_player_url("second_channel", true),
+            "https://player.twitch.tv/?channel=second_channel&parent=www.twitch.tv&autoplay=true&muted=true"
+        );
     }
 
     #[test]

@@ -2,6 +2,24 @@
   const config = window.__twitchClientConfig;
   if (!config || window.top !== window) return;
 
+  let settingsHost = null;
+  let settingsPanelOpen = false;
+  for (const eventType of ["keydown", "keypress", "keyup"]) {
+    window.addEventListener(
+      eventType,
+      (event) => {
+        if (
+          settingsPanelOpen &&
+          settingsHost &&
+          event.composedPath().includes(settingsHost)
+        ) {
+          event.stopImmediatePropagation();
+        }
+      },
+      true,
+    );
+  }
+
   const mount = () => {
     if (!document.documentElement) return false;
     if (document.getElementById("twitch-client-settings")) return true;
@@ -16,6 +34,7 @@
     host.style.cssText =
       "all:initial;display:flex;align-items:center;flex:0 0 auto;margin-inline-start:8px;position:relative;z-index:2147483647";
     navContainer.appendChild(host);
+    settingsHost = host;
 
     const root = host.attachShadow({ mode: "closed" });
     const style = document.createElement("style");
@@ -160,27 +179,68 @@
     const streamsInput = document.createElement("input");
     streamsInput.id = "streams";
     streamsInput.type = "text";
-    streamsInput.placeholder = "channel1, channel2, ...";
-    streamsInput.setAttribute("aria-label", "Twitch channels for multi-stream");
+    streamsInput.placeholder = "otherchannel, anotherchannel, ...";
+    streamsInput.setAttribute("aria-label", "Additional Twitch channels for multi-stream");
     panel.appendChild(streamsInput);
     const streamsHint = document.createElement("p");
-    streamsHint.textContent =
-      "Enter 2-4 channel names, separated by commas. The multi-stream window shows the players in a grid with a shared chat panel. Hover a stream to add another live channel.";
+    const nonChannelRoutes = new Set([
+      "about",
+      "clips",
+      "creatorcamp",
+      "directory",
+      "downloads",
+      "drops",
+      "inventory",
+      "jobs",
+      "login",
+      "logout",
+      "moderator",
+      "p",
+      "search",
+      "settings",
+      "signup",
+      "store",
+      "subscriptions",
+      "turbo",
+      "user",
+      "videos",
+      "wallet",
+    ]);
+    const getCurrentChannel = () => {
+      const channel = location.pathname.split("/").filter(Boolean)[0] || "";
+      return /^[a-zA-Z0-9_]{1,25}$/.test(channel) &&
+        !nonChannelRoutes.has(channel.toLowerCase())
+        ? channel
+        : "";
+    };
+    const updateStreamsHint = () => {
+      const channel = getCurrentChannel();
+      streamsHint.textContent = channel
+        ? `The open channel (${channel}) is included. Enter 1-3 other channel names, separated by commas.`
+        : "Open a Twitch channel page to include its stream, then enter 1-3 other channel names.";
+    };
+    updateStreamsHint();
     panel.appendChild(streamsHint);
     addAction("Open multi-stream", () => {
-      const channels = streamsInput.value
+      const currentChannel = getCurrentChannel();
+      if (!currentChannel) {
+        window.alert("Open a Twitch channel page first so its stream can be included.");
+        return;
+      }
+      const additionalChannels = streamsInput.value
         .split(",")
         .map((channel) => channel.trim())
         .filter(Boolean);
+      const channels = [currentChannel, ...additionalChannels];
       const validName = /^[a-zA-Z0-9_]{1,25}$/;
       if (
-        channels.length < 2 ||
-        channels.length > 4 ||
+        additionalChannels.length < 1 ||
+        additionalChannels.length > 3 ||
         channels.some((channel) => !validName.test(channel)) ||
         new Set(channels.map((channel) => channel.toLowerCase())).size !==
           channels.length
       ) {
-        window.alert("Enter 2-4 unique Twitch channel names (letters, numbers, and underscores).");
+        window.alert("Enter 1-3 unique additional channel names (letters, numbers, and underscores).");
         return;
       }
       send({ type: "open_multi_stream", channels });
@@ -273,9 +333,12 @@
 
     openButton.addEventListener("click", () => {
       panel.hidden = !panel.hidden;
+      settingsPanelOpen = !panel.hidden;
+      if (settingsPanelOpen) updateStreamsHint();
     });
     closeButton.addEventListener("click", () => {
       panel.hidden = true;
+      settingsPanelOpen = false;
     });
     return true;
   };

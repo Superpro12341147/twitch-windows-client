@@ -9,6 +9,11 @@
 - Add a shared chat panel with channel tabs to the multi-stream window.
 - Add an in-player live channel picker that adds streams to the multi-stream
   grid.
+- Add per-stream close controls, exclusive audio focus, selectable layouts, and
+  drag-to-reorder stream tabs.
+- Keep a per-player mute/unmute control visible when Twitch's overlay controls
+  are hidden.
+- Provide per-player hover controls for playback and fullscreen.
 
 ### Changed
 
@@ -20,6 +25,17 @@
 ### Fixed
 
 - Avoid applying Windows job limits when no resource cap is configured.
+- Match the title-bar icon to the bundled application icon.
+- Remove tagged ad segments without removing ordinary live stream segments.
+- Detect cue-only HLS ad breaks and preserve playable media playlists when
+  filtering.
+- Update unchanged bundled ad-blocker copies while preserving custom plugins.
+- Detect the current channel after Twitch's client-side navigation for
+  multi-stream playback.
+- Keep Twitch keyboard shortcuts from intercepting keystrokes in Client
+  settings.
+- Restore the selected stream's audio after an ad break and recover its saved
+  volume when unmuting.
 
 ## [1.0.2] - 2026-11-14
 

@@ -69,6 +69,7 @@
       "twitch-stitched-ad",
       "twitch-maf-ad",
       "twitch-ad-quartile",
+      "#EXT-X-CUE-OUT",
     ];
     const TOKEN_QUERY =
       'query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, $playerType: String!) {' +
@@ -89,7 +90,33 @@
         : input instanceof URL
           ? input.href
           : input && input.url) || "";
-    const hasAds = (text) => AD_MARKERS.some((marker) => text.includes(marker));
+    const hasAds = (text) => {
+      const lower = text.toLowerCase();
+      return AD_MARKERS.some((marker) => lower.includes(marker.toLowerCase()));
+    };
+    const hasMediaSegments = (text) => {
+      const lines = text.split(/\r?\n/);
+      return lines.some((line, index) => {
+        if (!line.trim().startsWith("#EXTINF:")) return false;
+        return lines
+          .slice(index + 1)
+          .some((candidate) => {
+            const trimmed = candidate.trim();
+            return trimmed.length > 0 && !trimmed.startsWith("#");
+          });
+      });
+    };
+    const textResponse = (response, text) => {
+      const headers = new Headers(response.headers);
+      headers.delete("content-length");
+      headers.delete("content-encoding");
+      headers.delete("content-range");
+      return new Response(text, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+    };
     const notify = (type) => {
       try {
         channel?.postMessage(type);
@@ -114,17 +141,65 @@
     function stripAds(text) {
       const lines = text.split("\n");
       const output = [];
+      let cueAd = false;
+      let adSecondsRemaining = 0;
+      let pendingAdSegment = false;
+      let skipSegmentUri = false;
+
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        if (line.startsWith("#EXTINF") && !line.includes(",live")) {
-          i++;
+        const trimmed = line.trim();
+
+        if (skipSegmentUri && trimmed && !trimmed.startsWith("#")) {
+          skipSegmentUri = false;
+          continue;
+        }
+
+        if (line.startsWith("#EXT-X-CUE-OUT")) {
+          const duration = Number((line.match(/#EXT-X-CUE-OUT(?::|=)([\d.]+)/i) || [])[1]);
+          cueAd = !(duration > 0);
+          adSecondsRemaining = Math.max(adSecondsRemaining, duration || 0);
+          continue;
+        }
+        if (line.startsWith("#EXT-X-CUE-IN")) {
+          cueAd = false;
+          adSecondsRemaining = 0;
+          pendingAdSegment = false;
+          continue;
+        }
+        if (line.startsWith("#EXT-X-DATERANGE") && hasAds(line)) {
+          const duration = Number((line.match(/(?:^|,)DURATION=([\d.]+)/i) || [])[1]);
+          if (duration > 0) {
+            adSecondsRemaining = Math.max(adSecondsRemaining, duration);
+          } else {
+            pendingAdSegment = true;
+          }
           continue;
         }
         if (line.startsWith("#EXT-X-TWITCH-PREFETCH")) continue;
-        if (line.startsWith("#EXT-X-DATERANGE") && hasAds(line)) continue;
+
+        if (line.startsWith("#EXTINF")) {
+          const duration = Number((line.match(/^#EXTINF:([\d.]+)/i) || [])[1]);
+          const nextUri = lines
+            .slice(i + 1)
+            .find((candidate) => candidate.trim() && !candidate.trim().startsWith("#"));
+          const taggedAdSegment = hasAds(line) || (nextUri && hasAds(nextUri));
+          const inAdBreak = cueAd || adSecondsRemaining > 0;
+          if (adSecondsRemaining > 0 && duration > 0) {
+            adSecondsRemaining = Math.max(0, adSecondsRemaining - duration);
+          }
+          if (inAdBreak || pendingAdSegment || taggedAdSegment) {
+            pendingAdSegment = false;
+            skipSegmentUri = true;
+            continue;
+          }
+        }
+
+        if (trimmed.startsWith("#") && hasAds(line)) continue;
         output.push(line);
       }
-      return output.join("\n");
+      const filtered = output.join("\n");
+      return hasMediaSegments(filtered) ? filtered : text;
     }
 
     async function getToken(channelName, playerType) {
@@ -229,11 +304,7 @@
             });
           }
         }
-        return new Response(text, {
-          status: response.status,
-          statusText: response.statusText,
-          headers: response.headers,
-        });
+        return textResponse(response, text);
       }
 
       if (url.includes("ttvnw.net") && url.includes(".m3u8")) {
@@ -252,11 +323,7 @@
           if (info) info.backupUrl = null;
           notify("ad-end");
         }
-        return new Response(text, {
-          status: response.status,
-          statusText: response.statusText,
-          headers: response.headers,
-        });
+        return textResponse(response, text);
       }
 
       return realFetch(input, init);

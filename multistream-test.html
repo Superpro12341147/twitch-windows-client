@@ -14,13 +14,42 @@
   </head>
   <body>
     <script>
-      window.__twitchMultiStream = { channels: ["alpha", "beta"], max: 4 };
+      window.__twitchMultiStream = {
+        channel: "alpha",
+        channels: ["alpha", "beta"],
+        activeAudio: "alpha",
+        max: 4,
+      };
+      window.__twitchMultiStreamAudio = { channel: "alpha", muted: true };
       window.__sent = [];
       window.ipc = {
         postMessage(message) {
           window.__sent.push(JSON.parse(message));
         },
       };
+      const attachShadow = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function (options) {
+        return attachShadow.call(this, { ...options, mode: "open" });
+      };
+      const video = document.createElement("video");
+      video.id = "test-video";
+      video.muted = true;
+      video.volume = 0;
+      let paused = true;
+      Object.defineProperty(video, "paused", {
+        configurable: true,
+        get: () => paused,
+      });
+      video.play = () => {
+        paused = false;
+        video.dispatchEvent(new Event("play"));
+        return Promise.resolve();
+      };
+      video.pause = () => {
+        paused = true;
+        video.dispatchEvent(new Event("pause"));
+      };
+      document.body.appendChild(video);
       const realFetch = window.fetch;
       window.fetch = async (url, options) => {
         if (String(url).includes("gql.twitch.tv")) {
@@ -77,5 +106,6 @@
       };
     </script>
     <script src="assets/multistream-player.js"></script>
+    <script src="assets/multistream-audio.js"></script>
   </body>
 </html>

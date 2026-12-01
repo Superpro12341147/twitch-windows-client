@@ -1,11 +1,19 @@
 (() => {
   const HOST_ID = "twitch-client-multistream-add";
   const config = window.__twitchMultiStream || {};
+  const channel = typeof config.channel === "string" ? config.channel : "";
   let channels = Array.isArray(config.channels) ? config.channels.slice() : [];
+  let activeAudio =
+    typeof config.activeAudio === "string" ? config.activeAudio : null;
   const maxChannels = Number.isFinite(config.max) ? config.max : 4;
 
   if (window.__twitchMultiStream && window.__twitchMultiStream.__installed) {
-    window.__twitchMultiStream.setChannels(channels);
+    if (typeof window.__twitchMultiStream.setChannels === "function") {
+      window.__twitchMultiStream.setChannels(channels);
+    }
+    if (typeof window.__twitchMultiStream.setAudioChannel === "function") {
+      window.__twitchMultiStream.setAudioChannel(activeAudio);
+    }
     return;
   }
 
@@ -50,6 +58,101 @@
     .add-button .plus {
       font-size: 16px;
       line-height: 1;
+    }
+    .audio-toggle {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 62px;
+      height: 34px;
+      padding: 0 10px;
+      border: 1px solid #585b70;
+      border-radius: 8px;
+      color: #fff;
+      background: #181825e6;
+      box-shadow: 0 6px 24px #000a;
+      font: 600 12px/1 "Segoe UI", sans-serif;
+      cursor: pointer;
+      pointer-events: auto;
+      z-index: 2;
+    }
+    .audio-toggle[aria-pressed="true"] {
+      background: #5b2f99e6;
+      border-color: #b98cff;
+    }
+    .audio-toggle:hover {
+      background: #9147ff;
+      border-color: #b98cff;
+    }
+    .close-stream {
+      position: fixed;
+      top: 10px;
+      right: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      border: 1px solid #585b70;
+      border-radius: 8px;
+      color: #fff;
+      background: #181825e6;
+      box-shadow: 0 6px 24px #000a;
+      font: 600 18px/1 "Segoe UI", sans-serif;
+      cursor: pointer;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity .16s ease, background .16s ease;
+      z-index: 2;
+    }
+    .close-stream.visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .close-stream:hover {
+      background: #f38ba8;
+      border-color: #f38ba8;
+    }
+    .playback-controls {
+      position: fixed;
+      top: 52px;
+      left: 10px;
+      display: flex;
+      gap: 6px;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-4px);
+      transition: opacity .16s ease, transform .16s ease;
+      z-index: 2;
+    }
+    .playback-controls.visible {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+    }
+    .playback-controls button {
+      min-width: 62px;
+      height: 34px;
+      padding: 0 10px;
+      border: 1px solid #585b70;
+      border-radius: 8px;
+      color: #fff;
+      background: #181825e6;
+      box-shadow: 0 6px 24px #000a;
+      font: 600 12px/1 "Segoe UI", sans-serif;
+      cursor: pointer;
+    }
+    .playback-controls button:hover:not(:disabled) {
+      background: #9147ff;
+      border-color: #b98cff;
+    }
+    .playback-controls button:disabled {
+      opacity: .5;
+      cursor: default;
     }
     .backdrop {
       position: fixed;
@@ -201,6 +304,31 @@
   button.innerHTML = '<span class="plus">+</span><span>Add channel</span>';
   root.appendChild(button);
 
+  const audioToggle = document.createElement("button");
+  audioToggle.type = "button";
+  audioToggle.className = "audio-toggle";
+  audioToggle.setAttribute("aria-label", `Unmute ${channel}`);
+  audioToggle.setAttribute("aria-pressed", "false");
+  root.appendChild(audioToggle);
+
+  const closeStream = document.createElement("button");
+  closeStream.type = "button";
+  closeStream.className = "close-stream";
+  closeStream.textContent = "×";
+  closeStream.setAttribute("aria-label", `Close ${channel} stream`);
+  root.appendChild(closeStream);
+
+  const playbackControls = document.createElement("div");
+  playbackControls.className = "playback-controls";
+  const playToggle = document.createElement("button");
+  playToggle.type = "button";
+  playToggle.textContent = "Play";
+  const fullscreenToggle = document.createElement("button");
+  fullscreenToggle.type = "button";
+  fullscreenToggle.textContent = "Fullscreen";
+  playbackControls.append(playToggle, fullscreenToggle);
+  root.appendChild(playbackControls);
+
   const backdrop = document.createElement("div");
   backdrop.className = "backdrop";
   backdrop.hidden = true;
@@ -314,16 +442,77 @@
   const showButton = () => {
     if (panelOpen) return;
     button.classList.add("visible");
+    closeStream.classList.add("visible");
+    playbackControls.classList.add("visible");
     clearTimeout(hideTimer);
     hideTimer = window.setTimeout(() => {
-      if (!panelOpen) button.classList.remove("visible");
+      if (!panelOpen) {
+        button.classList.remove("visible");
+        closeStream.classList.remove("visible");
+        playbackControls.classList.remove("visible");
+      }
     }, 2400);
   };
 
   const hideButton = () => {
     clearTimeout(hideTimer);
     button.classList.remove("visible");
+    closeStream.classList.remove("visible");
+    playbackControls.classList.remove("visible");
   };
+
+  const renderAudioToggle = () => {
+    const audible =
+      typeof activeAudio === "string" &&
+      activeAudio.toLowerCase() === channel.toLowerCase();
+    audioToggle.textContent = audible ? "Mute" : "Unmute";
+    audioToggle.title = audible
+      ? `Mute ${channel}`
+      : `Unmute ${channel} and mute other streams`;
+    audioToggle.setAttribute("aria-label", audioToggle.title);
+    audioToggle.setAttribute("aria-pressed", String(audible));
+  };
+
+  renderAudioToggle();
+
+  let playerVideo = null;
+  const renderPlaybackControls = () => {
+    playToggle.disabled = !playerVideo;
+    playToggle.textContent = playerVideo && !playerVideo.paused ? "Pause" : "Play";
+    playToggle.setAttribute(
+      "aria-label",
+      playerVideo && !playerVideo.paused ? `Pause ${channel}` : `Play ${channel}`,
+    );
+    fullscreenToggle.disabled =
+      !playerVideo || typeof playerVideo.requestFullscreen !== "function";
+    fullscreenToggle.textContent =
+      playerVideo && document.fullscreenElement === playerVideo
+        ? "Exit fullscreen"
+        : "Fullscreen";
+  };
+  const syncPlayerVideo = () => {
+    const nextVideo = document.querySelector("video");
+    if (nextVideo !== playerVideo) {
+      if (playerVideo) {
+        playerVideo.removeEventListener("play", renderPlaybackControls);
+        playerVideo.removeEventListener("pause", renderPlaybackControls);
+        playerVideo.removeEventListener("ended", renderPlaybackControls);
+      }
+      playerVideo = nextVideo;
+      if (playerVideo) {
+        playerVideo.addEventListener("play", renderPlaybackControls);
+        playerVideo.addEventListener("pause", renderPlaybackControls);
+        playerVideo.addEventListener("ended", renderPlaybackControls);
+      }
+    }
+    renderPlaybackControls();
+  };
+  new MutationObserver(syncPlayerVideo).observe(document, {
+    childList: true,
+    subtree: true,
+  });
+  document.addEventListener("fullscreenchange", renderPlaybackControls);
+  syncPlayerVideo();
 
   const render = () => {
     const current = currentChannelSet();
@@ -508,6 +697,63 @@
   });
 
   button.addEventListener("click", openPanel);
+  playToggle.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!playerVideo) return;
+    showButton();
+    if (playerVideo.paused) {
+      const playback = playerVideo.play();
+      if (playback && typeof playback.catch === "function") {
+        playback.catch((error) =>
+          console.warn(`[Twitch client] Could not play ${channel}:`, error),
+        );
+      }
+    } else {
+      playerVideo.pause();
+    }
+  });
+  fullscreenToggle.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!playerVideo) return;
+    showButton();
+    if (document.fullscreenElement === playerVideo) {
+      const exit = document.exitFullscreen();
+      if (exit && typeof exit.catch === "function") {
+        exit.catch((error) =>
+          console.warn(`[Twitch client] Could not exit fullscreen for ${channel}:`, error),
+        );
+      }
+    } else {
+      const request = playerVideo.requestFullscreen?.();
+      if (request && typeof request.catch === "function") {
+        request.catch((error) =>
+          console.warn(`[Twitch client] Could not enter fullscreen for ${channel}:`, error),
+        );
+      }
+    }
+  });
+  audioToggle.addEventListener("click", () => {
+    if (!channel || !window.ipc) return;
+    const audible =
+      typeof activeAudio !== "string" ||
+      activeAudio.toLowerCase() !== channel.toLowerCase();
+    window.ipc.postMessage(
+      JSON.stringify({
+        type: "set_multi_stream_audio",
+        channel,
+        audible,
+        user_action: true,
+      }),
+    );
+  });
+  closeStream.addEventListener("click", () => {
+    if (!channel || !window.ipc) return;
+    window.ipc.postMessage(
+      JSON.stringify({ type: "close_multi_stream_channel", channel }),
+    );
+  });
   close.addEventListener("click", closePanel);
   backdrop.addEventListener("click", (event) => {
     if (event.target === backdrop) closePanel();
@@ -559,6 +805,10 @@
         ? nextChannels.filter((channel) => typeof channel === "string")
         : [];
       if (panelOpen) render();
+    },
+    setAudioChannel(nextChannel) {
+      activeAudio = typeof nextChannel === "string" ? nextChannel : null;
+      renderAudioToggle();
     },
   };
 

@@ -32,12 +32,17 @@ provides the browser's built-in Picture-in-Picture controls.
 Use **Pop out current stream** in Client settings on a channel page to open a
 draggable, always-on-top mini player.
 
-Enter 2-4 comma-separated channel names in the multi-stream field to open them
-together in a resizable window. Streams play in a grid on the left while a shared
-chat panel on the right switches between channel chats with tabs. Audio is
-enabled for the first stream only. Hover over a stream to reveal an **Add
-channel** button, then search the live channel directory and add another stream
-to the grid (up to four).
+Open a Twitch channel and enter 1-3 other comma-separated channel names in the
+multi-stream field to show them together in the same window. The open channel
+is included automatically. Streams play beside a shared chat panel whose tabs
+switch between channel chats. Choose a grid, side-by-side, or stacked layout
+from the layout menu; drag chat tabs to reorder their corresponding streams.
+Only one stream can play audio at a time: unmuting a stream mutes the others.
+Use the always-visible **Mute/Unmute** button above each player even when
+Twitch's player controls are hidden. Hover over a stream to reveal its close
+button and an **Add channel** button. Search the live channel directory to add
+another stream (up to four). Choose **Back to Twitch** to return to the
+original page and resume its playback.
 
 Press **F12** or choose **Inspect page** in Client settings to open Developer
 Tools. The console logs a warning because DevTools can inspect page content and
