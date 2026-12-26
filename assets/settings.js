@@ -39,36 +39,50 @@
     const root = host.attachShadow({ mode: "closed" });
     const style = document.createElement("style");
     style.textContent = `
-    :host { all: initial; font: 14px/1.45 "Segoe UI", sans-serif; color: #e6e9ef; }
+      :host {
+        all: initial;
+        font: 14px/1.45 "Segoe UI", sans-serif;
+        color: var(--color-text-base, #e6eefb);
+        --client-background: var(--color-background-base, #0b1424);
+        --client-surface: var(--color-background-alt, #101c30);
+        --client-raised: var(--color-background-alt-2, #15243b);
+        --client-border: var(--color-border-base, #2a4262);
+        --client-text: var(--color-text-base, #e6eefb);
+        --client-muted: var(--color-text-alt, #b9c9dd);
+        --client-accent: var(--color-accent, #4fc3ff);
+        --client-primary: var(--color-background-button-primary-default, #2563eb);
+        --client-primary-hover: var(--color-background-button-primary-hover, #1d4ed8);
+      }
     * { box-sizing: border-box; }
     button, select { font: inherit; }
     #open, #close, .save {
-      color: #fff; background: #9147ff; border: 0; border-radius: 8px;
+      color: var(--client-text); background: var(--client-primary); border: 0; border-radius: 8px;
       padding: 9px 13px; font-weight: 600; cursor: pointer;
     }
+    #open:hover, .save:hover { background: var(--client-primary-hover); }
     #open { box-shadow: 0 2px 12px #0008; }
     .action { width:100%; margin-top:8px; text-align:left; }
     #streams {
-      width:100%; margin-top:8px; padding:8px; color:#e6e9ef;
-      background:#313244; border:1px solid #585b70; border-radius:6px;
+      width:100%; margin-top:8px; padding:8px; color:var(--client-text);
+      background:var(--client-surface); border:1px solid var(--color-border-input, var(--client-border)); border-radius:6px;
     }
     #panel {
       width: 340px; max-height: min(75vh, 620px); overflow: auto;
       margin-top: 8px; padding: 18px; border-radius: 12px;
-      color: #e6e9ef; background: #181825; border: 1px solid #45475a;
+      color: var(--client-text); background: var(--client-background); border: 1px solid var(--client-border);
       box-shadow: 0 8px 32px #000a;
     }
     #panel[hidden] { display: none; }
     header { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
     h2 { margin:0; font-size:17px; }
-    #close { padding:3px 9px; background:#313244; }
-    h3 { margin:18px 0 8px; font-size:13px; color:#cba6f7; }
+    #close { padding:3px 9px; background:var(--client-surface); }
+    h3 { margin:18px 0 8px; font-size:13px; color:var(--client-accent); }
     label { display:flex; align-items:center; gap:9px; padding:7px 0; cursor:pointer; }
-    input { accent-color:#cba6f7; }
-    select { width:100%; padding:8px; color:#e6e9ef; background:#313244; border:1px solid #585b70; border-radius:6px; }
-    p { margin:8px 0; color:#bac2de; font-size:12px; }
-    .notice { margin-top:14px; padding:9px; border-radius:7px; background:#313244; }
-    .empty { color:#a6adc8; font-style:italic; }
+    input { accent-color:var(--client-accent); }
+    select { width:100%; padding:8px; color:var(--client-text); background:var(--client-surface); border:1px solid var(--color-border-input, var(--client-border)); border-radius:6px; }
+    p { margin:8px 0; color:var(--client-muted); font-size:12px; }
+    .notice { margin-top:14px; padding:9px; border-radius:7px; background:var(--client-raised); }
+    .empty { color:var(--client-muted); font-style:italic; }
     `;
     root.appendChild(style);
 

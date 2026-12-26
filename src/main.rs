@@ -160,6 +160,9 @@ const MAX_MULTI_STREAM_CHANNELS: usize = 4;
 const PREVIOUS_AD_BLOCKER_FINGERPRINTS: [u64; 2] = [0x16fc_6617_39f1_92d2, 0xd72e_1962_0978_d9a9];
 
 #[cfg(target_os = "windows")]
+const PREVIOUS_SIMPLEBLUE_FINGERPRINTS: [u64; 1] = [0x166a_cd61_c726_949c];
+
+#[cfg(target_os = "windows")]
 #[derive(Clone)]
 enum AppEvent {
     ReloadSettings,
@@ -309,7 +312,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     for (filename, source) in BUNDLED_THEMES {
-        ensure_example(&themes_dir, filename, source)?;
+        if *filename == "simpleblue.css" {
+            update_bundled_example(
+                &themes_dir,
+                filename,
+                source,
+                &PREVIOUS_SIMPLEBLUE_FINGERPRINTS,
+            )?;
+        } else {
+            ensure_example(&themes_dir, filename, source)?;
+        }
     }
     create_start_menu_shortcut()?;
 
@@ -1990,6 +2002,9 @@ mod tests {
         assert!(plugins
             .iter()
             .any(|plugin| plugin.filename == "ad-blocker.js"));
+        assert!(plugins
+            .iter()
+            .any(|plugin| plugin.filename == "chat-avatars.js"));
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -2006,7 +2021,7 @@ mod tests {
         let themes = load_themes(&directory).unwrap();
         assert!(themes
             .iter()
-            .any(|theme| theme.filename == "catppuccin-mocha.css"));
+            .any(|theme| theme.filename == "simpleblue.css"));
         std::fs::remove_dir_all(directory).unwrap();
     }
 

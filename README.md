@@ -18,11 +18,11 @@ enable or disable plugins. Changes restart the Twitch page to take effect; your
 WebView2 sign-in profile is preserved.
 
 Custom themes are `.css` files in
-`%LOCALAPPDATA%\TwitchWindowsClient\themes`. The bundled `catppuccin-mocha.css`
-is installed automatically. Bundled `.js` plugins and `.css` themes are
-installed and discovered automatically; plugins remain disabled until enabled
-in Client settings, and themes remain selectable there. Custom plugins are
-`.js` files in
+`%LOCALAPPDATA%\TwitchWindowsClient\themes`. The bundled blue theme
+(`simpleblue.css`) is installed automatically. Bundled `.js` plugins and
+`.css` themes are installed and discovered automatically; plugins remain
+disabled until enabled in Client settings, and themes remain selectable there.
+Custom plugins are `.js` files in
 `%LOCALAPPDATA%\TwitchWindowsClient\plugins`.
 
 Use **Picture-in-Picture** in Client settings to pop the playing video out into
@@ -53,6 +53,11 @@ Windows client process through Client settings. It is installed automatically
 in `%LOCALAPPDATA%\TwitchWindowsClient\plugins` and may be enabled or disabled
 like other plugins. WebView2 child processes may remain outside the client
 process job.
+
+The built-in **Chat avatars** plugin shows public profile pictures next to
+chat messages. It can be enabled or disabled in Client settings and looks up
+public Twitch usernames through Twitch's own GraphQL endpoint without sending
+the signed-in session.
 
 Plugins execute as Twitch page scripts and may act through your signed-in
 session, so only enable code you trust. Themes are CSS-only but can still load
